@@ -114,28 +114,47 @@ static pthread_mutex_t mutex_rand;
 static pthread_cond_t cond_centro[NUM_CENTROS];
 
 
-
-
 /* Escribe una linea simultaneamente por stdout y en el fichero de salida */
 static void registrar_mensaje(const char *formato, ...)
 {
+    /* Es un tipo especial de <stdarg.h> que guarda esa lista de datos extra. Se crean dos porque al usar una con vprinf se "gasta" y no se puede volver a usar para el archivo*/
     va_list args_pantalla;
     va_list args_fichero;
 
+    /*Cerramos el hilo por si les da por escribir a la vez, asi el segundo tiene que esperar a que el primero termine su frase entera*/
     pthread_mutex_lock(&mutex_log);
 
+    /* Llena args_pantalla con ...*/
     va_start(args_pantalla, formato);
+
+        /* Reemplazamos las variables dentro del formato por las que hemos escrito en "..." Ejemplo:
+        formato: "Habitantes: %d\n", ...: 100; ... es un entero o varios -> entonces tendriamos Habitantes: 100\n"
+    */
     vprintf(formato, args_pantalla);
+
+    /*limpia args_pantalla*/
     va_end(args_pantalla);
+
+    /*forzamos a que salga ya en la terminal*/
     fflush(stdout);
 
+    /*Ahora escribimso en el fichero de salida*/
     if (fichero_salida != NULL) {
+
+        /*Hacemos lo mismo, llenamos ahora args_fichero con ...*/
         va_start(args_fichero, formato);
+
+        /* Sustituimos y escribimos lo mismo en salida_vacunacion.txt*/
         vfprintf(fichero_salida, formato, args_fichero);
+
+        /*Limpiamos args_fichero*/
         va_end(args_fichero);
+
+        /*Guardamos en disco inmediatamente*/
         fflush(fichero_salida);
     }
-
+    
+    /* Abrimos el hilo de nuevo porque lo habiamos cerrado*/
     pthread_mutex_unlock(&mutex_log);
 }
 
