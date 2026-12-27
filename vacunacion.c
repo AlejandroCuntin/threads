@@ -167,13 +167,20 @@ static void registrar_mensaje(const char *formato, ...)
 
 
 /* Devuelve un entero aleatorio en [min, max] protegiendo rand() */
+
+
 static int aleatorio_rango(int min, int max)
 {
+    /* Recibe dos números enteros y devuelve un entero al zara entre esos dos, ambos incluidos*/
+
+    /* guarda el número aleatorio*/
     int valor;
 
+    /* Comprobamos que max es superior a min*/
     if (max <= min)
         return min;
 
+    /* Cerramos el hilo porque si dos hilos*/
     pthread_mutex_lock(&mutex_rand);
     valor = min + (rand() % (max - min + 1));
     pthread_mutex_unlock(&mutex_rand);
