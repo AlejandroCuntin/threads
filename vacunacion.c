@@ -114,21 +114,27 @@ static pthread_mutex_t mutex_rand;
 static pthread_cond_t cond_centro[NUM_CENTROS];
 
 
-/* Escribe una linea simultaneamente por stdout y en el fichero de salida */
+/* Escribe una linea simultaneamente por stdout y en el fichero de salida , al pasarle el parametro ..., no sabes cuantos datos vamos a pasar*/
 static void registrar_mensaje(const char *formato, ...)
 {
     /* Es un tipo especial de <stdarg.h> que guarda esa lista de datos extra. Se crean dos porque al usar una con vprinf se "gasta" y no se puede volver a usar para el archivo*/
-    va_list args_pantalla;
-    va_list args_fichero;
+    va_list args_pantalla; /* va_list es un puntero especial (como un dedo señalando los argumentos uno detrás de otro en memoria )*/
+    va_list args_fichero; 
 
     /*Cerramos el hilo por si les da por escribir a la vez, asi el segundo tiene que esperar a que el primero termine su frase entera*/
     pthread_mutex_lock(&mutex_log);
 
-    /* Llena args_pantalla con ...*/
+    /* Llena args_pantalla con ..., el puntero apunta justo despues de la variable "formato", es decir de nuesro array de caracteres*/
     va_start(args_pantalla, formato);
 
-        /* Reemplazamos las variables dentro del formato por las que hemos escrito en "..." Ejemplo:
-        formato: "Habitantes: %d\n", ...: 100; ... es un entero o varios -> entonces tendriamos Habitantes: 100\n"
+        /* 
+            Reemplazamos las variables dentro del formato por las que hemos escrito en "..." Ejemplo:
+            formato: "Habitantes: %d\n", ...: 100 -> entonces tendriamos Habitantes: 100\n" en este caso el puntero va_list apuntara con el dedo a 100, pero si tuveira por ejemplo 100 , 22, apuntaria primero a 100 y luego a 22
+
+            vprintf lee formato: Cada vez que ve un %d, coge el número al que apunta args_pantalla y avanza el puntero al siguiente
+            Primer %d → lee 1 y avanza al 15.
+            Segundo %d → lee 15 y avanza al 3.
+            Tercer %d → lee 3 y llega al final.
     */
     vprintf(formato, args_pantalla);
 
@@ -153,10 +159,12 @@ static void registrar_mensaje(const char *formato, ...)
         /*Guardamos en disco inmediatamente*/
         fflush(fichero_salida);
     }
-    
+
     /* Abrimos el hilo de nuevo porque lo habiamos cerrado*/
     pthread_mutex_unlock(&mutex_log);
 }
+
+
 
 /* Devuelve un entero aleatorio en [min, max] protegiendo rand() */
 static int aleatorio_rango(int min, int max)
