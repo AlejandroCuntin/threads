@@ -8,50 +8,113 @@
 #include <string.h>
 #include <time.h>
 
-#define NUM_CENTROS 5
-#define NUM_FABRICAS 3
-#define NUM_TANDAS 10
+/* Estos hilos se ejecutan a la vez, el reto es coordinarlos para que no se pisen los datos ni nadie se quede bloqueado esperando una vacuna que nunca llega*/
 
+/* Cinco centros de vacunación donde se guardan las dosis*/
+#define NUM_CENTROS 5 
+
+/* 3 fábricas que producen lotes de vacunas y las reparten */
+#define NUM_FABRICAS 3 
+
+/* Un númeroN de habitantes (que van llegando en 10 tandas) que eligen un centro, van hasta allí y se vacunan*/
+#define NUM_TANDAS 10 
+
+
+/**/
 #define ENTRADA_DEFECTO "entrada_vacunacion.txt"
+
 #define SALIDA_DEFECTO "salida_vacunacion.txt"
 
 /* Estructura con los parametros leidos del fichero de entrada */
 typedef struct {
+    /* Número total de personas que se van a vacunar*/
     int habitantes;
+
+    /*Cuantas vacunas tiene guardadas cada centro antes de que empiece nada*/
     int vacunas_iniciales;
+
+    /*Mínimo de vacunas que produce una fábrica cada vez que fabrica un lote*/
     int min_vac_tanda;
+    /*Máximo de vacunas que produce una fábrica en un lote, (al fabricar, elige un número al azar entre min_vac_tanda y max_vac_tanda)*/
     int max_vac_tanda;
+
+    /*Tiempo mínimo que tarda una fábrica en producir un lote de vacunas*/
     int min_tiempo_fab;
+    /*Tiempo máximo que tarda una fábrica en producir un lote*/
     int max_tiempo_fab;
+
+    /*Tiempo máximo que tarda el camión de la fábrica en llevar las vacunas a un centro (el mínimo siempre es 1)*/
     int max_tiempo_reparto;
+
+    /* El tiempo máximo que tarda un habitante en enterarse de que le han citado para vacunarse*/
     int max_tiempo_reaccion;
+
+    /* Tiempo máximo que tarda un habitante en llegar desde su casa hasta el centro de vacunación que eligió*/
     int max_tiempo_desplazamiento;
-} config_t;
+} datos_entrada_t;
 
-/* Configuracion global de la simulacion */
-static config_t cfg;
+/* Creamos la variable global donde se guardarán los datos del struct, esta variable solo es visible dentro de este archivo .c */
+static datos_entrada_t cfg;
 
-/* Fichero de salida compartido para escribir a la vez que por pantalla */
+/* Fichero de salida para ir escribiendo todo lo que pasa en salida_vacunacion.txt a la vez que sale por pantalla */
 static FILE *fichero_salida = NULL;
 
 /* Recursos compartidos del sistema de vacunacion */
+
+/*Cuántas vacunas hay fisicamente en la nevera de cada centro listas para ponerse ahora mismo*/
 static int vacunas_centro[NUM_CENTROS];
+
+/*Cuántas vaucnas ya han fabricado las fábricas y vienen en camión de camino a cada centro (todavía no han llegado, pero ya están asignadas)*/
 static int en_reparto_centro[NUM_CENTROS];
+
+/* Cúantos habitantes ya han elegido ese centro y están yendo hacia allí, pero aún no han llegado.*/
 static int en_camino_centro[NUM_CENTROS];
+
+/*Cuántos habitantes ya estan en el centro haciendo cola (esperando a que haya una vacuna libre)*/
 static int esperando_centro[NUM_CENTROS];
+
+/* Cuántos habitantes ya se han vacunado en cada centro. Sirve para las estadísticas finales y para que las fábricas sepan que centros tienen más movimiento*/
 static int vacunados_centro[NUM_CENTROS];
+
+/* El total acumulado de vacunas que han llegado las fábricas en cada centro a lo largo de toda la simulación (solo para imprimirlo en las estadísticas finales)*/
 static int recibidas_centro[NUM_CENTROS];
 
 /* Contadores de produccion de las fabricas */
+
+/* Cuantas vacunas le faltan por producir a cada fábrica. En main se reparte el total de habitantes entre las 3, y cada fábrica va restando de aquí hasta llegar a 0*/
 static int por_fabricar[NUM_FABRICAS];
+
+/* 
+    Cuántas vacunas ha fabricado ya cada fábrica (el contador opuesto al anterior, para las estadisticas finales).
+    Es decir cuando por_fabricar[i] disminulle entonces fabricadas_fabrica[i] aumenta
+*/
 static int fabricadas_fabrica[NUM_FABRICAS];
+
+/*Guardamos cuántas vacunas ha entregado la fabrica en el centro, por ejemplo cuantas vacunas ha entregado la fabrica 1 en el centro 3*/
 static int entregas_fabrica_centro[NUM_FABRICAS][NUM_CENTROS];
 
-/* Mecanismos de sincronizacion */
+/* 
+    Mecanismos de sincronizacion 
+    Como todos los hilos (fábricas y habitantes) van a leer y modificar los arrays al mismo tiempo, hace falta hilos para quue se coordinen
+*/
+
+/* 
+    Sirve para proteger todos los arrays de centros y fábricas
+    Si un hilo quiere leer o cambiar cualquiera de esos contadores, primero cerramos mutex_datoa, hace lo que tiene que hacer y luego lo vuelve a abrir
+*/
 static pthread_mutex_t mutex_datos;
+
+/*Sirve para escribir mensajes por pantalla y en fichero_salida, asi evitamos que dos hilos escriban a la vez y salgan frases mezcladas a medias*/
 static pthread_mutex_t mutex_log;
+
+/*Un candado solo para llamar a rand(). Solo es seguro si lo llama un hilo a la vez*/
 static pthread_mutex_t mutex_rand;
+
+/* Un array de 5 variables de condición (una para cada centro)*/
 static pthread_cond_t cond_centro[NUM_CENTROS];
+
+
+
 
 /* Escribe una linea simultaneamente por stdout y en el fichero de salida */
 static void registrar_mensaje(const char *formato, ...)
