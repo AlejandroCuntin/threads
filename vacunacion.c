@@ -121,7 +121,7 @@ static void registrar_mensaje(const char *formato, ...)
     va_list args_pantalla; /* va_list es un puntero especial (como un dedo señalando los argumentos uno detrás de otro en memoria )*/
     va_list args_fichero; 
 
-    /*Cerramos el hilo por si les da por escribir a la vez, asi el segundo tiene que esperar a que el primero termine su frase entera*/
+    /*Cerramos el candado por si les da por escribir a la vez, asi el segundo tiene que esperar a que el primero termine su frase entera*/
     pthread_mutex_lock(&mutex_log);
 
     /* Llena args_pantalla con ..., el puntero apunta justo despues de la variable "formato", es decir de nuesro array de caracteres*/
@@ -160,7 +160,7 @@ static void registrar_mensaje(const char *formato, ...)
         fflush(fichero_salida);
     }
 
-    /* Abrimos el hilo de nuevo porque lo habiamos cerrado*/
+    /* Abrimos el candado de nuevo porque lo habiamos cerrado*/
     pthread_mutex_unlock(&mutex_log);
 }
 
@@ -180,7 +180,7 @@ static int aleatorio_rango(int min, int max)
     if (max <= min)
         return min;
 
-    /* Cerramos el hilo porque si dos hilos*/
+    /* Cerramos el candado porque si dos hilos*/
     pthread_mutex_lock(&mutex_rand);
     valor = min + (rand() % (max - min + 1));
     pthread_mutex_unlock(&mutex_rand);
@@ -188,18 +188,26 @@ static int aleatorio_rango(int min, int max)
 }
 
 /* Simula el paso de tiempo (1 unidad = 5 ms) */
+/* Su objetivo es pausar el hilo actual para simular tiempos de la vida real (fabricar un lote, llevar el camión, desplazarse al centro)*/
 static void esperar_unidades(int unidades)
 {
+    /*Usamos una estructura estandar de <time.h> que pide la función nanosleep*/
     struct timespec ts;
-    long ns_totales;
 
+    /*Variable para calcular el tiempo total en nanosegundos sin desbordar un int*/
+    long ns_totales;
+    
     if (unidades <= 0)
         return;
-
+    /* Convertimos las unidades a nanosegundos*/
     ns_totales = (long)unidades * 5000000L;
+
+    /*Segundos enteros y nanosegundos restantes*/
     ts.tv_sec = ns_totales / 1000000000L;
     ts.tv_nsec = ns_totales % 1000000000L;
-
+    
+    /* Con nanaosleep(&ts, &ts) duerme el hilo el tiempo indicado en el primer &ts*/
+    /* El segundo argumento es donde nanosleep guarda el tiempo que faltaba por dormir si el sistema interrumpe la siesta antes de tiempo por una señal del sistema operativo*/
     while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {
         /* Si una senal interrumpe la espera, continuamos el resto */
     }
@@ -208,26 +216,44 @@ static void esperar_unidades(int unidades)
 /* Lee los 9 enteros del fichero de configuracion y valida los rangos */
 static int leer_configuracion(const char *ruta)
 {
+    /* Recibe la ruta del fichero de entrada (por ejemplo "entrada_vacunacion.txt")*/
+
+    /* Puntero al archio que vamos a abrir para leerlo*/
     FILE *fp;
+    /* Array temporal donde guardaremos los 9 números enteros del fichero*/
     int valores[9];
+
+    /* Indice para el bucle for*/
     int i;
 
+    /* Abrimos  el fichero en ruta en modo lectura*/
     fp = fopen(ruta, "r");
+
+    /*Comprobamos que el fichero no esté vacio*/
     if (fp == NULL) {
+        /* Escribimos el mensaje de error en la salida estándar de errores*/
         fprintf(stderr, "Error al abrir el fichero de entrada '%s': %s\n",
                 ruta, strerror(errno));
         return -1;
     }
-
+    
+    /* El bucle se repite 9 veces (i de 0 a 8) para leer cada número de entrada_vacuncion.txt*/
     for (i = 0; i < 9; i++) {
+        /* Intentamos leer el entero %d saltando espacios y saltos de línea, y lo guarda en la dirección de memoria &valores[i]*/
         if (fscanf(fp, "%d", &valores[i]) != 1) {
-            fprintf(stderr, "Formato incorrecto en '%s': se esperan 9 enteros\n",
-                    ruta);
+            fprintf(stderr, "Formato incorrecto en '%s': se esperan 9 enteros\n",ruta);
             fclose(fp);
             return -1;
         }
     }
+
     fclose(fp);
+
+    /* Guardamos los valores en la estructura glboal cfg*/
+    /* 
+        Copiamos cada posición del array temporal valores en el campo correspondiente del structa global cfg
+        Para que el resto del programa pueda acceder a ellos por nombre y no por índice
+    */
 
     cfg.habitantes = valores[0];
     cfg.vacunas_iniciales = valores[1];
@@ -239,6 +265,11 @@ static int leer_configuracion(const char *ruta)
     cfg.max_tiempo_reaccion = valores[7];
     cfg.max_tiempo_desplazamiento = valores[8];
 
+
+    /*
+        Validación de valores:
+        Comprueba que los datos tengan sentido lógico
+    */
     if (cfg.habitantes < 0 || cfg.vacunas_iniciales < 0 ||
         cfg.min_vac_tanda <= 0 || cfg.max_vac_tanda < cfg.min_vac_tanda ||
         cfg.min_tiempo_fab < 0 || cfg.max_tiempo_fab < cfg.min_tiempo_fab ||
@@ -254,6 +285,7 @@ static int leer_configuracion(const char *ruta)
 /* Imprime el resumen de configuracion inicial */
 static void imprimir_configuracion(void)
 {
+    
     registrar_mensaje("VACUNACIÓN EN PANDEMIA: CONFIGURACIÓN INICIAL\n");
     registrar_mensaje("Habitantes: %d\n", cfg.habitantes);
     registrar_mensaje("Centros de vacunación: %d\n", NUM_CENTROS);
@@ -284,18 +316,38 @@ static void imprimir_configuracion(void)
  */
 static void calcular_reparto(int lote, int envio[NUM_CENTROS])
 {
+    /* Para cada centro, cúantas vacunas le faltan urgentemente para cubrir a los habitantes que ya están en cola o en camino*/
     int deficit[NUM_CENTROS];
+
+    /* Gurda la demanda - oferta de cada centro para comparar cuál está más necesitado respecto a su tráfico histórico*/
     int necesidad[NUM_CENTROS];
+
+    /* Para un centro concreto, cuántas vacunas tiene disponibles (en sitio + en reparto)*/
     int oferta;
+
+    /* Cuantas vacuna necesita un centro concreto*/
     int demanda;
+
+     /*La suma de los 5 valores de definit[]. Sirve para saber si todavia queda algún centro con urgencia sin cubrir*/
     int deficit_total;
+
+    /*Cuantas vacunas del lote quedna aún por asignar*/
     int restante;
+
+    /* El valor más alto encontrado en necesidad[] durante la búsqueda del centro más necesitado */
     int max_necesidad;
+
+    /* El índice 0 a 4 del centro que obtuvo ese max_necesidad,*/
     int elegido;
+
+    /* Indice del bucle para recorrer los centros*/
     int c;
 
     deficit_total = 0;
+
+    /* Calcular a qué centros les faltan vacunas ya*/
     for (c = 0; c < NUM_CENTROS; c++) {
+        /**/
         envio[c] = 0;
         oferta = vacunas_centro[c] + en_reparto_centro[c];
         demanda = en_camino_centro[c] + esperando_centro[c];
